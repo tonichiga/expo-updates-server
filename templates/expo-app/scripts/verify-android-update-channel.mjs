@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import path from "node:path";
+import expoConfig from "expo/config";
 import configPlugins from "expo/config-plugins";
 
 const ROOT = process.cwd();
-const { Manifest, Resources } = configPlugins.AndroidConfig;
+const { AndroidConfig: { Manifest }, XML } = configPlugins;
 
 function parseArgs(argv) {
   const options = {};
@@ -70,16 +71,22 @@ function getExpectedChannel(appJson, override) {
 
 async function verifySource(appJson, expectedChannel, expectedRuntime) {
   const channel = await readManifestChannel("android/app/src/main/AndroidManifest.xml");
-  const { resources } = await Resources.readResourcesXMLAsync({
-    path: path.join(ROOT, "android/app/src/main/res/values/strings.xml"),
-    fallback: null,
-  });
-  const runtimeString = resources.string?.find(
+  // Read only the runtime. Android also accepts unrelated empty string resources.
+  const xml = await XML.parseXMLAsync(read("android/app/src/main/res/values/strings.xml"));
+  const runtimeString = xml?.resources?.string?.find(
     (item) => item.$?.name === "expo_runtime_version",
   );
+  const value = runtimeString?._;
+  const nativeRuntime = value && runtimeString.$.translatable !== "false"
+    ? XML.unescapeAndroidString(value)
+    : value;
   const runtime =
     expectedRuntime ||
-    await configPlugins.Updates.getRuntimeVersionAsync(ROOT, appJson.expo, "android");
+    await configPlugins.Updates.getRuntimeVersionAsync(
+      ROOT,
+      expoConfig.getConfig(ROOT, { skipPlugins: true }).exp,
+      "android",
+    );
 
   if (!runtime) {
     throw new Error("app.json must configure an Android runtimeVersion");
@@ -107,7 +114,7 @@ async function verifySource(appJson, expectedChannel, expectedRuntime) {
   assertEqual(
     errors,
     "Android runtime",
-    runtimeString?._?.trim() || null,
+    nativeRuntime?.trim() || null,
     runtime,
   );
 
