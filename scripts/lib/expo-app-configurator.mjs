@@ -30,6 +30,8 @@ const ANDROID_REGISTER_SCRIPT =
   "scripts/ota-register-embedded/register-android.sh";
 const LEGACY_ANDROID_REGISTER_SCRIPT =
   "scripts/ota-register-embedded/android-register-embedded-update.sh";
+const ANDROID_VERIFY_SCRIPT = "scripts/verify-android-update-channel.mjs";
+const ANDROID_VERIFY_SOURCE = `node ${ANDROID_VERIFY_SCRIPT} --stage=source`;
 const PUBLISHER_DEPENDENCIES = [
   "@aws-sdk/client-s3",
   "dotenv",
@@ -457,10 +459,17 @@ function patchPackageJson(packageJson, platform) {
     }
   }
   if (platform !== "ios") {
-    packageJson.scripts["ota:build:android:apk"] ||=
-      `cd android && ./gradlew app:assembleRelease && cd .. && OTA_EMBEDDED_REGISTER_STRICT=true sh ${ANDROID_REGISTER_SCRIPT}`;
-    packageJson.scripts["ota:build:android:aab"] ||=
-      `cd android && ./gradlew app:bundleRelease && cd .. && OTA_EMBEDDED_REGISTER_STRICT=true sh ${ANDROID_REGISTER_SCRIPT}`;
+    packageJson.scripts["verify:android:ota:source"] ||= ANDROID_VERIFY_SOURCE;
+    for (const [scriptName, gradleTask] of [
+      ["ota:build:android:apk", "app:assembleRelease"],
+      ["ota:build:android:aab", "app:bundleRelease"],
+    ]) {
+      const previousDefault = `cd android && ./gradlew ${gradleTask} && cd .. && OTA_EMBEDDED_REGISTER_STRICT=true sh ${ANDROID_REGISTER_SCRIPT}`;
+      const current = packageJson.scripts[scriptName];
+      if (!current || current === previousDefault) {
+        packageJson.scripts[scriptName] = `${ANDROID_VERIFY_SOURCE} && ${previousDefault}`;
+      }
+    }
   }
   return packageJson;
 }
@@ -616,6 +625,8 @@ export function configureExpoApp(
     "ota-register-embedded",
     "register-android.sh",
   );
+  const androidVerifierSource = path.join(templateRoot, ANDROID_VERIFY_SCRIPT);
+  const androidVerifierDestination = path.join(appRoot, ANDROID_VERIFY_SCRIPT);
   const legacyAndroidRegistrarDestination = path.join(
     appRoot,
     "scripts",
@@ -733,6 +744,9 @@ export function configureExpoApp(
     androidRegistrarDestination,
     force,
   );
+  if (platform !== "ios") {
+    assertCopyAllowed(androidVerifierSource, androidVerifierDestination, force);
+  }
   assertGeneratedCopyAllowed(
     iosPluginSource,
     iosPluginDestination,
@@ -787,6 +801,9 @@ export function configureExpoApp(
   copyFile(registrarSource, registrarDestination);
   copyFile(androidRegistrarSource, androidRegistrarDestination);
   fs.chmodSync(androidRegistrarDestination, 0o755);
+  if (platform !== "ios") {
+    copyFile(androidVerifierSource, androidVerifierDestination);
+  }
   copyFile(iosPluginSource, iosPluginDestination);
   if (localPublisherEnv) {
     fs.writeFileSync(

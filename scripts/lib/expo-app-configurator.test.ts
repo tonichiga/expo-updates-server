@@ -431,15 +431,49 @@ describe("configureExpoApp", () => {
     const { appRoot, certificatePath, templateRoot } = createFixture();
     const { calls, commandRunner } = createRunner();
     const options = { app: appRoot, certificate: certificatePath, serverUrl: "https://example.org", channel: "dev", runtimeVersion: "1" };
-    const module = "export const otaAdapter = {};\n";
-    fs.writeFileSync(path.join(appRoot, "adapter.ts"), module);
+    const adapterSource = "export const otaAdapter = {};\n";
+    fs.writeFileSync(path.join(appRoot, "adapter.ts"), adapterSource);
     configureExpoApp({ ...options, adapter: "./adapter.ts" }, { commandRunner, templateRoot });
     configureExpoApp(options, { commandRunner, templateRoot });
     expect(fs.readFileSync(path.join(appRoot, "App.tsx"), "utf8")).toContain("expo-updates-server-client/custom");
     expect(fs.readFileSync(path.join(appRoot, "ota-entry.js"), "utf8")).toContain('require("./adapter.ts").otaAdapter');
-    expect(fs.readFileSync(path.join(appRoot, "adapter.ts"), "utf8")).toBe(module);
+    expect(fs.readFileSync(path.join(appRoot, "adapter.ts"), "utf8")).toBe(adapterSource);
     expect(calls.flatMap(call => call.args)).not.toContain("expo-crypto");
     expect(calls.flatMap(call => call.args)).not.toContain("@react-native-async-storage/async-storage");
+  });
+
+  it("adds the source check to generated Android builds and preserves custom build commands", () => {
+    const { appRoot, certificatePath, templateRoot } = createFixture();
+    const { commandRunner } = createRunner();
+    const options = {
+      app: appRoot,
+      certificate: certificatePath,
+      serverUrl: "https://updates.example.com",
+      channel: "production",
+      runtimeVersion: "1.1.26",
+      platform: "android",
+    };
+    const packagePath = path.join(appRoot, "package.json");
+    const packageJson = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+    const customApk = "echo custom APK build";
+    packageJson.scripts["ota:build:android:apk"] = customApk;
+    packageJson.scripts["ota:build:android:aab"] =
+      "cd android && ./gradlew app:bundleRelease && cd .. && OTA_EMBEDDED_REGISTER_STRICT=true sh scripts/ota-register-embedded/register-android.sh";
+    fs.writeFileSync(packagePath, JSON.stringify(packageJson));
+
+    configureExpoApp(options, { commandRunner, templateRoot });
+    configureExpoApp(options, { commandRunner, templateRoot });
+
+    const { scripts } = JSON.parse(fs.readFileSync(packagePath, "utf8"));
+    const sourceCheck = "node scripts/verify-android-update-channel.mjs --stage=source";
+    expect(scripts["verify:android:ota:source"]).toBe(sourceCheck);
+    expect(scripts["ota:build:android:aab"].split(" && ").slice(0, 3)).toEqual([
+      sourceCheck,
+      "cd android",
+      "./gradlew app:bundleRelease",
+    ]);
+    expect(scripts["ota:build:android:apk"]).toBe(customApk);
+    expect(fs.existsSync(path.join(appRoot, "scripts/verify-android-update-channel.mjs"))).toBe(true);
   });
 
   it("configures receiving, publishing and native prebuild", () => {
